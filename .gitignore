@@ -1,0 +1,12 @@
+# Claves privadas age (nunca subir al repositorio)
+*.agekey
+
+# Variables de entorno en texto plano
+.env
+.env.*
+
+# Bloquear cualquier archivo de secretos en texto plano;
+# solo se permiten archivos cifrados (.enc.yaml) y plantillas (.example.yaml).
+secrets.*.yaml
+!secrets.*.enc.yaml
+!secrets.*.example.yaml

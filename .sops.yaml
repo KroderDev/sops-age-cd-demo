@@ -1,0 +1,10 @@
+# Reglas de cifrado SOPS por entorno usando claves públicas age independientes.
+# Reemplaza las claves de ejemplo con las generadas por `age-keygen`.
+creation_rules:
+  - path_regex: ^secrets\.staging\.enc\.yaml$
+    age: >-
+      age1replacewithyourstagingpublickey00000000000000000000000000
+
+  - path_regex: ^secrets\.prod\.enc\.yaml$
+    age: >-
+      age1replacewithyourprodpublickey00000000000000000000000000000
