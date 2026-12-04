@@ -11,6 +11,7 @@ secrets.*.yaml
 !secrets.*.enc.yaml
 !secrets.*.example.yaml
 
-# Estado efímero y archivos de secretos para pruebas locales con act
+# Estado efímero y archivos de secretos/temporales (nunca subir al repositorio)
 lab/state/
 .secrets*
+*.tmp

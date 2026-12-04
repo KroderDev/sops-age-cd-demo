@@ -5,6 +5,8 @@
 .env
 .env.*
 *.agekey
+.secrets*
+*.tmp
 secrets.*.yaml
 scripts
 README.md
