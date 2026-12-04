@@ -78,11 +78,11 @@ jobs:
           registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
-          vm_host: ${{ secrets.VM_HOST }}
-          vm_port: ${{ vars.VM_PORT || '22' }}
+          vm_host: ${{ secrets.STAGING_VM_HOST || secrets.VM_HOST }}
+          vm_port: ${{ vars.STAGING_VM_PORT || vars.VM_PORT || '22' }}
           vm_user: ${{ secrets.VM_USER }}
           vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
-          sops_age_key: ${{ secrets.SOPS_AGE_KEY }}
+          sops_age_key: ${{ secrets.STAGING_SOPS_AGE_KEY || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}
 
   deploy-prod:
@@ -104,9 +104,9 @@ jobs:
           registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
-          vm_host: ${{ secrets.VM_HOST }}
-          vm_port: ${{ vars.VM_PORT || '22' }}
+          vm_host: ${{ secrets.PROD_VM_HOST || secrets.VM_HOST }}
+          vm_port: ${{ vars.PROD_VM_PORT || vars.VM_PORT || '22' }}
           vm_user: ${{ secrets.VM_USER }}
           vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
-          sops_age_key: ${{ secrets.SOPS_AGE_KEY }}
+          sops_age_key: ${{ secrets.PROD_SOPS_AGE_KEY || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}
