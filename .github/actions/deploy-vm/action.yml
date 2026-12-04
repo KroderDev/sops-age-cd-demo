@@ -1,0 +1,110 @@
+name: Deploy Compose Stack to VM
+description: Copies docker-compose.yml and SOPS-encrypted secrets to a target VM and deploys with SOPS_AGE_KEY in memory.
+
+inputs:
+  env:
+    description: Target environment (staging or prod)
+    required: true
+  image_repo:
+    description: Lowercase GHCR repository path (owner/repo)
+    required: true
+  image_tag:
+    description: Short commit SHA tag to deploy
+    required: true
+  vm_host:
+    description: Target VM hostname or IP
+    required: true
+  vm_user:
+    description: SSH username on the target VM
+    required: true
+  vm_ssh_key:
+    description: Private SSH key for the deploy user
+    required: true
+  sops_age_key:
+    description: Private age key for SOPS decryption
+    required: true
+  ghcr_token:
+    description: Token with read access to ghcr.io
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy via SCP and in-memory SSH session
+      shell: bash
+      env:
+        DEPLOY_ENV: ${{ inputs.env }}
+        IMAGE_REPO: ${{ inputs.image_repo }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+        VM_HOST: ${{ inputs.vm_host }}
+        VM_USER: ${{ inputs.vm_user }}
+        VM_SSH_KEY: ${{ inputs.vm_ssh_key }}
+        SOPS_AGE_KEY: ${{ inputs.sops_age_key }}
+        GHCR_TOKEN: ${{ inputs.ghcr_token }}
+        GHCR_USER: ${{ github.actor }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! "$DEPLOY_ENV" =~ ^(staging|prod)$ ]]; then
+          echo "::error::Invalid environment '$DEPLOY_ENV'. Expected 'staging' or 'prod'."
+          exit 1
+        fi
+
+        if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+          echo "::error::Invalid image_tag '$IMAGE_TAG'."
+          exit 1
+        fi
+
+        SECRETS_FILE="secrets.${DEPLOY_ENV}.enc.yaml"
+        if [[ ! -f "$SECRETS_FILE" ]]; then
+          echo "::error::Missing encrypted secrets file '$SECRETS_FILE'. Encrypt it with SOPS before deploying."
+          exit 1
+        fi
+
+        SSH_KEY_FILE="$(mktemp "${RUNNER_TEMP}/deploy_ssh_key.XXXXXX")"
+        trap 'rm -f "$SSH_KEY_FILE"' EXIT
+        printf '%s\n' "$VM_SSH_KEY" > "$SSH_KEY_FILE"
+        chmod 600 "$SSH_KEY_FILE"
+
+        SSH_OPTS=(-i "$SSH_KEY_FILE" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+
+        ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_HOST}" "mkdir -p ~/app"
+        scp "${SSH_OPTS[@]}" docker-compose.yml "$SECRETS_FILE" "${VM_USER}@${VM_HOST}:~/app/"
+
+        # Pass SOPS_AGE_KEY and runtime vars over encrypted SSH stdin so they exist
+        # only in the remote shell memory and never appear in CLI args or on disk.
+        {
+          printf 'export SOPS_AGE_KEY=%q\n' "$SOPS_AGE_KEY"
+          printf 'export GITHUB_REPOSITORY=%q\n' "$IMAGE_REPO"
+          printf 'export IMAGE_TAG=%q\n' "$IMAGE_TAG"
+          printf 'export APP_VERSION=%q\n' "$IMAGE_TAG"
+          printf 'export SECRETS_FILE=%q\n' "$SECRETS_FILE"
+          printf 'export GHCR_USER=%q\n' "$GHCR_USER"
+          printf 'export GHCR_TOKEN=%q\n' "$GHCR_TOKEN"
+          cat <<'REMOTE_SCRIPT'
+        set -euo pipefail
+        cd ~/app
+
+        cleanup() {
+          docker logout ghcr.io >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
+
+        printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+        docker compose pull
+        sops exec-env "$SECRETS_FILE" "docker compose up -d --remove-orphans"
+
+        # Wait briefly for the local health endpoint to pass before declaring success.
+        for attempt in $(seq 1 15); do
+          if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+            echo "Health check passed on attempt ${attempt}."
+            exit 0
+          fi
+          sleep 2
+        done
+
+        echo "Service failed health check after deployment." >&2
+        docker compose logs --tail=50
+        exit 1
+        REMOTE_SCRIPT
+        } | ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_HOST}" "bash -s"
