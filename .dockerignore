@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+.sops.yaml
+.env
+.env.*
+*.agekey
+secrets.*.yaml
+scripts
+README.md
+test

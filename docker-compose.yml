@@ -1,0 +1,23 @@
+services:
+  app:
+    image: ghcr.io/${GITHUB_REPOSITORY}:${IMAGE_TAG}
+    container_name: sops-demo-app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Variables injected exclusively from the in-memory environment (via `sops exec-env`), never from .env files.
+    environment:
+      APP_ENV: ${APP_ENV}
+      APP_VERSION: ${APP_VERSION:-${IMAGE_TAG}}
+      DEMO_SECRET: ${DEMO_SECRET}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
