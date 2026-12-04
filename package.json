@@ -1,0 +1,14 @@
+{
+  "name": "sops-cd-demo",
+  "version": "1.0.0",
+  "description": "Minimal HTTP API for multi-environment CD demo with Docker Compose, GHCR, and SOPS + age",
+  "private": true,
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/server.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
