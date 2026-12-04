@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/${GITHUB_REPOSITORY}:${IMAGE_TAG}
+    image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}
     container_name: sops-demo-app
     restart: unless-stopped
     ports:

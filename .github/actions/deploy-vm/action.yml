@@ -5,8 +5,12 @@ inputs:
   env:
     description: Target environment (staging or prod)
     required: true
+  registry:
+    description: Container registry host (defaults to ghcr.io)
+    required: false
+    default: ghcr.io
   image_repo:
-    description: Lowercase GHCR repository path (owner/repo)
+    description: Lowercase container repository path (owner/repo)
     required: true
   image_tag:
     description: Short commit SHA tag to deploy
@@ -14,6 +18,10 @@ inputs:
   vm_host:
     description: Target VM hostname or IP
     required: true
+  vm_port:
+    description: SSH port on the target VM (defaults to 22)
+    required: false
+    default: '22'
   vm_user:
     description: SSH username on the target VM
     required: true
@@ -25,7 +33,8 @@ inputs:
     required: true
   ghcr_token:
     description: Token with read access to ghcr.io
-    required: true
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -34,9 +43,11 @@ runs:
       shell: bash
       env:
         DEPLOY_ENV: ${{ inputs.env }}
+        REGISTRY: ${{ inputs.registry || 'ghcr.io' }}
         IMAGE_REPO: ${{ inputs.image_repo }}
         IMAGE_TAG: ${{ inputs.image_tag }}
         VM_HOST: ${{ inputs.vm_host }}
+        VM_PORT: ${{ inputs.vm_port || '22' }}
         VM_USER: ${{ inputs.vm_user }}
         VM_SSH_KEY: ${{ inputs.vm_ssh_key }}
         SOPS_AGE_KEY: ${{ inputs.sops_age_key }}
@@ -55,26 +66,34 @@ runs:
           exit 1
         fi
 
+        if [[ ! "$VM_PORT" =~ ^[0-9]+$ ]]; then
+          echo "::error::Invalid vm_port '$VM_PORT'."
+          exit 1
+        fi
+
         SECRETS_FILE="secrets.${DEPLOY_ENV}.enc.yaml"
         if [[ ! -f "$SECRETS_FILE" ]]; then
           echo "::error::Missing encrypted secrets file '$SECRETS_FILE'. Encrypt it with SOPS before deploying."
           exit 1
         fi
 
-        SSH_KEY_FILE="$(mktemp "${RUNNER_TEMP}/deploy_ssh_key.XXXXXX")"
+        SSH_KEY_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/deploy_ssh_key.XXXXXX")"
         trap 'rm -f "$SSH_KEY_FILE"' EXIT
         printf '%s\n' "$VM_SSH_KEY" > "$SSH_KEY_FILE"
         chmod 600 "$SSH_KEY_FILE"
 
-        SSH_OPTS=(-i "$SSH_KEY_FILE" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+        SSH_BASE_OPTS=(-i "$SSH_KEY_FILE" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+        SSH_OPTS=("${SSH_BASE_OPTS[@]}" -p "$VM_PORT")
+        SCP_OPTS=("${SSH_BASE_OPTS[@]}" -P "$VM_PORT")
 
         ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_HOST}" "mkdir -p ~/app"
-        scp "${SSH_OPTS[@]}" docker-compose.yml "$SECRETS_FILE" "${VM_USER}@${VM_HOST}:~/app/"
+        scp "${SCP_OPTS[@]}" docker-compose.yml "$SECRETS_FILE" "${VM_USER}@${VM_HOST}:~/app/"
 
         # Pass SOPS_AGE_KEY and runtime vars over encrypted SSH stdin so they exist
         # only in the remote shell memory and never appear in CLI args or on disk.
-        {
+        INFO_JSON="$({
           printf 'export SOPS_AGE_KEY=%q\n' "$SOPS_AGE_KEY"
+          printf 'export REGISTRY=%q\n' "$REGISTRY"
           printf 'export GITHUB_REPOSITORY=%q\n' "$IMAGE_REPO"
           printf 'export IMAGE_TAG=%q\n' "$IMAGE_TAG"
           printf 'export APP_VERSION=%q\n' "$IMAGE_TAG"
@@ -86,25 +105,41 @@ runs:
         cd ~/app
 
         cleanup() {
-          docker logout ghcr.io >/dev/null 2>&1 || true
+          if [[ "$REGISTRY" == "ghcr.io" ]]; then
+            docker logout "$REGISTRY" >/dev/null 2>&1 || true
+          fi
         }
         trap cleanup EXIT
 
-        printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-        docker compose pull
-        sops exec-env "$SECRETS_FILE" "docker compose up -d --remove-orphans"
+        if [[ "$REGISTRY" == "ghcr.io" && -n "$GHCR_TOKEN" ]]; then
+          printf '%s' "$GHCR_TOKEN" | docker login "$REGISTRY" -u "$GHCR_USER" --password-stdin >&2
+        fi
+
+        docker compose pull >&2
+        sops exec-env "$SECRETS_FILE" "docker compose up -d --remove-orphans" >&2
 
         # Wait briefly for the local health endpoint to pass before declaring success.
         for attempt in $(seq 1 15); do
           if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
-            echo "Health check passed on attempt ${attempt}."
+            echo "Health check passed on attempt ${attempt}." >&2
+            curl -fsS http://127.0.0.1:8080/info
             exit 0
           fi
           sleep 2
         done
 
         echo "Service failed health check after deployment." >&2
-        docker compose logs --tail=50
+        docker compose logs --tail=50 >&2
         exit 1
         REMOTE_SCRIPT
-        } | ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_HOST}" "bash -s"
+        } | ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_HOST}" "bash -s")"
+
+        echo "Deployed ${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG} to ${DEPLOY_ENV}: ${INFO_JSON}"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          {
+            echo "### Deployment Result (${DEPLOY_ENV})"
+            echo "- **Image**: \`${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}\`"
+            echo "- **Target**: \`${VM_USER}@${VM_HOST}:${VM_PORT}\`"
+            echo "- **Info**: \`${INFO_JSON}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

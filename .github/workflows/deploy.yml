@@ -23,6 +23,7 @@ jobs:
     outputs:
       image_tag: ${{ steps.meta.outputs.image_tag }}
       image_repo: ${{ steps.meta.outputs.image_repo }}
+      registry: ${{ steps.meta.outputs.registry }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,12 +34,16 @@ jobs:
           {
             echo "image_tag=${GITHUB_SHA::7}"
             echo "image_repo=${GITHUB_REPOSITORY,,}"
+            echo "registry=${{ vars.REGISTRY || 'ghcr.io' }}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          driver: ${{ env.ACT && 'docker' || 'docker-container' }}
 
       - name: Log in to GitHub Container Registry
+        if: ${{ (vars.REGISTRY || 'ghcr.io') == 'ghcr.io' && !env.ACT }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -50,9 +55,9 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.image_tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.registry }}/${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.image_tag }}
+          cache-from: ${{ !env.ACT && 'type=gha' || '' }}
+          cache-to: ${{ !env.ACT && 'type=gha,mode=max' || '' }}
 
   deploy-staging:
     name: Deploy to Staging
@@ -70,9 +75,11 @@ jobs:
         uses: ./.github/actions/deploy-vm
         with:
           env: staging
+          registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
           vm_host: ${{ secrets.VM_HOST }}
+          vm_port: ${{ vars.VM_PORT || '22' }}
           vm_user: ${{ secrets.VM_USER }}
           vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
           sops_age_key: ${{ secrets.SOPS_AGE_KEY }}
@@ -94,9 +101,11 @@ jobs:
         uses: ./.github/actions/deploy-vm
         with:
           env: prod
+          registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
           vm_host: ${{ secrets.VM_HOST }}
+          vm_port: ${{ vars.VM_PORT || '22' }}
           vm_user: ${{ secrets.VM_USER }}
           vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
           sops_age_key: ${{ secrets.SOPS_AGE_KEY }}
