@@ -10,3 +10,7 @@
 secrets.*.yaml
 !secrets.*.enc.yaml
 !secrets.*.example.yaml
+
+# Estado efímero y archivos de secretos para pruebas locales con act
+lab/state/
+.secrets*
