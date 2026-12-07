@@ -1,18 +1,29 @@
 # Demo de Despliegue Continuo Multi-Entorno (Docker Compose + GHCR + SOPS + age)
 
-Repositorio de referencia para despliegue continuo (**Build once, deploy everywhere**) hacia dos VMs independientes (`staging` y `prod`) usando GitHub Actions, GitHub Container Registry (`ghcr.io`), Docker Compose y cifrado de secretos en reposo con **SOPS + `age`**.
+Repositorio de referencia para despliegue continuo (**Build once, deploy everywhere**) hacia dos VMs independientes (`staging` y `prod`) usando GitHub Actions, GitHub Container Registry (`ghcr.io`), Docker Compose (`secrets:`) y cifrado de secretos en reposo con **SOPS + `age`**.
 
 ## Arquitectura
 
-- **Aplicación (`src/server.js`)**: API HTTP mínima en Node.js sin dependencias externas, empaquetada con `Dockerfile` multi-stage y usuario no-root (`10001:10001`).
+- **Aplicación ([`src/server.js`](src/server.js) + [`src/secrets.js`](src/secrets.js))**: API HTTP mínima en Node.js sin dependencias externas, empaquetada con [`Dockerfile`](Dockerfile) multi-stage y usuario no-root (`10001:10001` por defecto).
+  - Al arrancar, lee `/run/secrets/app_secrets` como un objeto JSON con valores de texto y mantiene los secretos en memoria. Los archivos cifrados pueden seguir usando YAML, incluso con valores multilínea: `sops --decrypt --output-type json` los convierte al formato de montaje. Si el archivo falta, no es legible o es inválido, la app falla al arrancar sin registrar su contenido.
   - `GET /health`: responde `200 OK` (`{"status":"ok"}`) para el `HEALTHCHECK` de Docker y verificación post-despliegue.
   - `GET /info`: expone `APP_ENV`, `APP_VERSION` y confirma si `DEMO_SECRET` está cargado en memoria (`demo_secret_loaded` y `demo_secret_length`), sin exponer su valor.
-- **Orquestación (`docker-compose.yml`)**: consume `ghcr.io/${GITHUB_REPOSITORY}:${IMAGE_TAG}`, publica `127.0.0.1:8080:8080`, aplica `restart: unless-stopped` y recibe `APP_ENV`, `APP_VERSION` y `DEMO_SECRET` exclusivamente desde el entorno en memoria (sin `.env`).
-- **Pipeline CD ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml))**:
+- **Orquestación ([`docker-compose.yml`](docker-compose.yml))**: consume `${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}`, publica `127.0.0.1:8080:8080`, aplica `restart: unless-stopped`, pasa únicamente metadatos no sensibles (`APP_ENV`, `APP_VERSION`) en `environment:` y monta `${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/.secrets}` en `/run/secrets/app_secrets` en modo solo lectura mediante la directiva nativa `secrets:`.
+- **Pipeline CD ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) + [`.github/actions/deploy-vm/action.yml`](.github/actions/deploy-vm/action.yml))**:
   1. `build`: compila y ejecuta tests dentro del `Dockerfile`, etiqueta la imagen con el SHA corto (`${GITHUB_SHA::7}`) y la publica en `ghcr.io`.
-  2. `deploy-staging`: despliega en la VM de `staging` pasando `SOPS_AGE_KEY` solo por stdin de la sesión SSH (en memoria, sin tocar disco ni argumentos CLI) y ejecutando `sops exec-env secrets.staging.enc.yaml "docker compose up -d --remove-orphans"`.
+  2. `deploy-staging`: pasa `SOPS_AGE_KEY` por stdin de SSH y la entrega solo al proceso SOPS en la VM. Con un bloqueo por VM, valida el JSON descifrado y comprueba que `APP_ENV` coincida con el entorno de destino si figura en el archivo. Publica el archivo de forma atómica en una ruta exclusiva para el despliegue, `/var/lib/sops-age-cd-demo/.secrets.release.*/app_secrets`, y recrea el contenedor incluso al reintentar la misma versión. El despliegue termina solo si `/info` confirma el entorno, la versión y la carga del secreto.
   3. `deploy-prod`: depende de `build` y `deploy-staging`, usa `environment: prod` (con aprobación manual) y despliega **exactamente la misma imagen** con `secrets.prod.enc.yaml`.
-- **Rollback ([`.github/workflows/rollback.yml`](.github/workflows/rollback.yml))**: workflow manual (`workflow_dispatch`) que recibe `environment` (`staging` o `prod`) e `image_tag` (SHA anterior) para restaurar una versión previa manteniendo los secretos vigentes.
+- **Rollback ([`.github/workflows/rollback.yml`](.github/workflows/rollback.yml))**: workflow manual (`workflow_dispatch`) que recibe `environment` (`staging` o `prod`) e `image_tag` (SHA anterior) para restaurar una versión previa manteniendo el esquema de descifrado atómico y montaje en `/run/secrets/app_secrets`.
+- Los despliegues y rollbacks comparten una cola por entorno en GitHub Actions; un despliegue nuevo no reemplaza un rollback pendiente.
+
+---
+
+## Seguridad en runtime
+
+- **Secretos fuera de la configuración del contenedor**: los valores se leen del archivo montado; el entorno del proceso solo recibe metadatos no sensibles de la aplicación.
+- **Permisos estrictos en host y contenedor**: `/var/lib/sops-age-cd-demo` y el directorio de cada despliegue tienen permisos `0700`. El archivo `app_secrets` tiene permisos `0400` y su propietario coincide con el UID/GID no-root del contenedor (`APP_UID:APP_GID`, por defecto `10001:10001`).
+- **Texto plano en disco**: tanto el JSON temporal como el archivo montado se escriben sin cifrar en el sistema de archivos. Los permisos no habilitan el cifrado en reposo; configúralo en el almacenamiento de la VM y protege o excluye estas rutas en las copias de seguridad y snapshots.
+- **Reinicios y despliegues fallidos**: `restart: unless-stopped` vuelve a montar el mismo archivo que usaba el contenedor. Un candidato fallido no sobrescribe el archivo anterior. Si Compose ya reemplazó el contenedor y falla la comprobación de readiness, hace falta un rollback manual. Después de un despliegue exitoso se eliminan los archivos de despliegues que ningún contenedor (activo o detenido) tenga montados.
 
 ---
 
@@ -57,7 +68,7 @@ Verifica que únicamente los archivos cifrados (`*.enc.yaml`) y las plantillas (
 git status
 ```
 
-Cualquier archivo `secrets.*.yaml` en texto plano, `.env` o `*.agekey` será ignorado automáticamente por [`.gitignore`](.gitignore).
+Cualquier archivo `secrets.*.yaml` en texto plano, `.env`, `.secrets`, `.secrets.*`, `*.tmp` o `*.agekey` será ignorado automáticamente por [`.gitignore`](.gitignore).
 
 ---
 
@@ -70,6 +81,8 @@ Ejecuta el script de aprovisionamiento en una VM Ubuntu:
 ```bash
 sudo bash scripts/setup-vm.sh
 ```
+
+El script instala Docker Engine, Docker Compose plugin, SOPS, `jq` y `flock` (de `util-linux`). También crea `/var/lib/sops-age-cd-demo` con permisos `0700` y propietario alineado para que el despliegue pueda escribir sus archivos de secretos (`0400`) y el contenedor no-root pueda leerlos. En VMs aprovisionadas con la versión anterior, vuelve a ejecutar este script antes de desplegar.
 
 Si planeas colocar un reverse proxy (Nginx/Caddy/Traefik) delante, apunta al puerto local `127.0.0.1:8080`.
 
@@ -91,6 +104,8 @@ Crea dos environments: `staging` y `prod`. En **cada uno**, configura los siguie
 
 ## 4. Probar el flujo localmente antes de subirlo a GitHub
 
+Ejecuta los comandos con un usuario no-root que tenga acceso a Docker. Compose usará su UID/GID para leer el archivo local con permisos `0400`.
+
 1. **Ejecutar pruebas unitarias de la API**:
 
    ```bash
@@ -105,13 +120,23 @@ Crea dos environments: `staging` y `prod`. En **cada uno**, configura los siguie
    docker build -t "ghcr.io/${GITHUB_REPOSITORY}:${IMAGE_TAG}" .
    ```
 
-3. **Probar el descifrado en memoria + Docker Compose (ejemplo con `staging`)**:
+3. **Descifrar a un archivo temporal gitignored y montar con Docker Compose (ejemplo con `staging`)**:
 
    ```bash
-   export SOPS_AGE_KEY="$(cat staging.agekey)"
+   export APP_ENV="staging"
    export APP_VERSION="${IMAGE_TAG}"
+   export APP_UID="$(id -u)"
+   export APP_GID="$(id -g)"
+   export SECRETS_FILE_PATH="${PWD}/.secrets.local"
 
-   sops exec-env secrets.staging.enc.yaml "docker compose up -d --remove-orphans"
+   (
+     umask 077
+     tmp="$(mktemp "${SECRETS_FILE_PATH}.tmp.XXXXXXXX")" || exit 1
+     trap 'rm -f "$tmp"' EXIT
+     SOPS_AGE_KEY="$(cat staging.agekey)" sops --decrypt --output-type json secrets.staging.enc.yaml > "$tmp" &&
+       chmod 0400 "$tmp" &&
+       mv -f "$tmp" "$SECRETS_FILE_PATH"
+   ) && docker compose up -d --remove-orphans --force-recreate
    ```
 
 4. **Verificar endpoints locales**:
@@ -121,14 +146,30 @@ Crea dos environments: `staging` y `prod`. En **cada uno**, configura los siguie
    curl -fsS http://127.0.0.1:8080/info
    ```
 
-   Deberías ver `APP_ENV: "staging"`, `APP_VERSION` con el SHA corto y `demo_secret_loaded: true`.
+   Deberías ver `environment: "staging"`, `version` con el SHA corto y `demo_secret_loaded: true`.
 
 5. **Limpiar el entorno local**:
 
    ```bash
    docker compose down
-   unset SOPS_AGE_KEY
+   rm -f .secrets.local
    ```
+
+---
+
+## Evolución futura: esquema híbrido con Cloud KMS + RAM (`/dev/shm`)
+
+La parametrización mediante `SECRETS_FILE_PATH` permite pasar del almacenamiento persistente en `/var/lib/sops-age-cd-demo` a un archivo descifrado en RAM (`tmpfs`) al arrancar la VM con Cloud KMS **sin modificar la aplicación ni el `Dockerfile`**:
+
+1. **Añadir KMS en [`.sops.yaml`](.sops.yaml)**: agrega el identificador de `gcp_kms` o `aws_kms` junto a las claves `age` (para conservar acceso híbrido o respaldo) y re-cifra los archivos existentes con:
+
+   ```bash
+   sops updatekeys secrets.staging.enc.yaml
+   sops updatekeys secrets.prod.enc.yaml
+   ```
+
+2. **Descifrar en RAM al arrancar mediante `systemd`**: configura una unidad `systemd` (`Type=oneshot`, `Before=docker.service` o previa al arranque de la app) en la VM. La unidad debe crear `/dev/shm/sops-age-cd-demo` con permisos `0700` y usar la identidad IAM de la instancia para ejecutar `sops --decrypt --output-type json` hacia `/dev/shm/sops-age-cd-demo/app_secrets` con permisos `0400` y propietario alineado al contenedor.
+3. **Cambiar la ruta en Compose**: adapta la acción de despliegue para que Compose reciba `SECRETS_FILE_PATH` del flujo que prepara los archivos por despliegue en `/dev/shm` en lugar del directorio persistente. La app seguirá leyendo `/run/secrets/app_secrets` sin cambios.
 
 ---
 
@@ -138,5 +179,7 @@ Si necesitas volver a una versión anterior ya publicada en `ghcr.io`:
 
 1. Ve a **Actions -> Rollback Deployment -> Run workflow**.
 2. Selecciona `environment` (`staging` o `prod`).
-3. Ingresa el `image_tag` (SHA corto de 7 caracteres del despliegue estable anterior).
+3. Ingresa el `image_tag` (SHA corto de 7 caracteres de un despliegue estable con la etiqueta de imagen `io.petrel.secrets-contract=file-json-v1`). Las imágenes previas a esta migración se rechazan antes de cambiar el archivo de secretos o el contenedor en ejecución.
 4. Si elegiste `prod`, aprueba el despliegue en el gate de *Required reviewers*.
+
+Para el primer despliegue de la migración, conserva la configuración anterior y un procedimiento de recuperación para esa versión: el workflow de rollback no puede restaurar imágenes previas a `file-json-v1`.

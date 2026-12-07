@@ -3,13 +3,15 @@ services:
     image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}
     container_name: sops-demo-app
     restart: unless-stopped
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
     ports:
       - "127.0.0.1:8080:8080"
-    # Variables injected exclusively from the in-memory environment (via `sops exec-env`), never from .env files.
+    # Non-sensitive metadata only; secrets are mounted read-only at /run/secrets/app_secrets.
     environment:
-      APP_ENV: ${APP_ENV}
+      APP_ENV: ${APP_ENV:-}
       APP_VERSION: ${APP_VERSION:-${IMAGE_TAG}}
-      DEMO_SECRET: ${DEMO_SECRET}
+    secrets:
+      - app_secrets
     read_only: true
     cap_drop:
       - ALL
@@ -21,3 +23,7 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+secrets:
+  app_secrets:
+    file: ${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/.secrets}

@@ -6,6 +6,9 @@ set -euo pipefail
 
 SOPS_VERSION="${SOPS_VERSION:-v3.9.4}"
 DEPLOY_USER="${DEPLOY_USER:-${SUDO_USER:-$USER}}"
+APP_UID="${APP_UID:-10001}"
+APP_GID="${APP_GID:-10001}"
+SECRETS_DIR="/var/lib/sops-age-cd-demo"
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Este script debe ejecutarse con sudo o como root." >&2
@@ -14,7 +17,7 @@ fi
 
 echo "==> Instalando dependencias base..."
 apt-get update -y
-apt-get install -y ca-certificates curl gnupg
+apt-get install -y ca-certificates curl gnupg jq util-linux
 
 echo "==> Configurando repositorio oficial de Docker..."
 install -m 0755 -d /etc/apt/keyrings
@@ -36,6 +39,16 @@ systemctl enable --now docker
 if [[ -n "$DEPLOY_USER" && "$DEPLOY_USER" != "root" ]] && id "$DEPLOY_USER" >/dev/null 2>&1; then
   usermod -aG docker "$DEPLOY_USER"
   echo "==> Usuario '$DEPLOY_USER' agregado al grupo 'docker' (requiere nueva sesión SSH para aplicar)."
+  DEPLOY_UID="$(id -u "$DEPLOY_USER")"
+  DEPLOY_GID="$(id -g "$DEPLOY_USER")"
+  install -d -m 0700 -o "$DEPLOY_UID" -g "$DEPLOY_GID" "$SECRETS_DIR"
+  echo "==> Directorio ${SECRETS_DIR} creado con permisos 0700 y propietario ${DEPLOY_USER} (${DEPLOY_UID}:${DEPLOY_GID})."
+  if [[ "$DEPLOY_UID" != "$APP_UID" || "$DEPLOY_GID" != "$APP_GID" ]]; then
+    echo "    Nota: el despliegue alinea APP_UID=${DEPLOY_UID} y APP_GID=${DEPLOY_GID} en Compose para que el contenedor lea el archivo de secretos (0400)."
+  fi
+else
+  install -d -m 0700 -o "$APP_UID" -g "$APP_GID" "$SECRETS_DIR"
+  echo "==> Directorio ${SECRETS_DIR} creado con permisos 0700 y propietario ${APP_UID}:${APP_GID} (alineado al contenedor)."
 fi
 
 ARCH="$(dpkg --print-architecture)"

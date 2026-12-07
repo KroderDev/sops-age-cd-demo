@@ -32,9 +32,15 @@ require_tools() {
   fi
 }
 
-run_act() {
-  local act_bin git_sha git_ref
+run_act() (
+  local workflow="$1" act_bin git_sha git_ref workflow_dir
+  shift
   act_bin="$(resolve_act_cmd)"
+  # act does not implement GitHub's queue setting and rejects it during parsing.
+  # Leave the checked-in workflow intact and use a temporary copy for the lab.
+  workflow_dir="$(mktemp -d)"
+  trap 'rm -rf -- "$workflow_dir"' EXIT
+  sed '/^      queue: max$/d' "$workflow" > "$workflow_dir/${workflow##*/}"
   # Linked worktrees refer to Git metadata outside the mounted project directory.
   git_sha="${LAB_GIT_SHA:-$(git rev-parse --verify HEAD)}"
   git_ref="${LAB_GIT_REF:-$(git symbolic-ref -q HEAD 2>/dev/null || printf '%s' refs/heads/main)}"
@@ -43,12 +49,12 @@ run_act() {
   VM_SSH_KEY="$(<"${STATE_DIR}/ssh/id_ed25519")"
 
   # Pass only secret names on the command line. act reads their values from the environment.
-  $act_bin "$@" -P "ubuntu-latest=${ACT_RUNNER_IMAGE}" --network host --pull=false \
+  $act_bin "$@" -W "$workflow_dir/${workflow##*/}" -P "ubuntu-latest=${ACT_RUNNER_IMAGE}" --network host --pull=false \
     --action-cache-path "${STATE_DIR}/act-cache" \
     --env "GITHUB_REPOSITORY=${LAB_REPO}" --env "SHA_REF=${git_sha}" --env "GITHUB_REF=${git_ref}" \
     --env-file '' --secret-file '' \
     --secret VM_HOST --secret VM_USER --secret VM_SSH_KEY --secret 'GITHUB_TOKEN='
-}
+)
 
 wait_for_vm() {
   local name="$1"
@@ -150,7 +156,7 @@ cmd_demo() {
   cd "$ROOT_DIR"
 
   echo "==> Ejecutando pipeline completo (build -> deploy-staging -> deploy-prod) con act..."
-  run_act push -W .github/workflows/deploy.yml \
+  run_act .github/workflows/deploy.yml push \
     --var-file "${STATE_DIR}/.vars.all" \
     --secret STAGING_SOPS_AGE_KEY --secret PROD_SOPS_AGE_KEY
 
@@ -173,7 +179,7 @@ cmd_rollback() {
   SOPS_AGE_KEY="$(<"${STATE_DIR}/${env_name}.agekey")"
   cd "$ROOT_DIR"
 
-  run_act workflow_dispatch -W .github/workflows/rollback.yml -j rollback \
+  run_act .github/workflows/rollback.yml workflow_dispatch -j rollback \
     --input "environment=${env_name}" \
     --input "image_tag=${image_tag}" \
     --var-file "${STATE_DIR}/.vars.${env_name}" \

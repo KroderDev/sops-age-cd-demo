@@ -64,6 +64,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: read
@@ -90,6 +94,10 @@ jobs:
     needs: [build, deploy-staging]
     runs-on: ubuntu-latest
     environment: prod
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: read

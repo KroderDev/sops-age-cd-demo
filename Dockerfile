@@ -13,15 +13,19 @@ RUN npm test
 FROM node:22-alpine AS runtime
 WORKDIR /app
 
+LABEL io.petrel.secrets-contract="file-json-v1"
 ENV NODE_ENV=production \
     PORT=8080
 
-# Create a dedicated non-root user and group with fixed IDs.
+# Create a dedicated non-root user and group with fixed IDs matching host secret ownership.
 RUN addgroup -S -g 10001 appgroup \
     && adduser -S -u 10001 -G appgroup appuser
 
 COPY --from=builder --chown=10001:10001 /app/package.json ./
 COPY --from=builder --chown=10001:10001 /app/src ./src
+
+# Allow non-root host-aligned UIDs (via Compose `user:`) to read application code while staying read-only.
+RUN chmod 0755 /app /app/src && chmod 0644 /app/package.json /app/src/*.js
 
 USER 10001:10001
 EXPOSE 8080

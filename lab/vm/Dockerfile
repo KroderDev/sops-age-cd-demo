@@ -3,14 +3,14 @@ FROM docker:27-dind
 ARG SOPS_VERSION=v3.9.4
 
 # Install matching OpenSSH client and server packages in one transaction.
-RUN apk add --no-cache --upgrade bash curl openssh-client-default openssh-server socat shadow \
-    && addgroup -S deploy \
-    && adduser -S -D -s /bin/bash -G deploy deploy \
+RUN apk add --no-cache --upgrade bash curl jq openssh-client-default openssh-server socat shadow \
+    && addgroup -g 10001 deploy \
+    && adduser -D -u 10001 -s /bin/bash -G deploy deploy \
     && addgroup deploy docker \
     && usermod -p '*' deploy \
-    && mkdir -p /home/deploy/.ssh /home/deploy/app /var/run/sshd \
-    && chown -R deploy:deploy /home/deploy \
-    && chmod 700 /home/deploy/.ssh \
+    && mkdir -p /home/deploy/.ssh /home/deploy/app /var/lib/sops-age-cd-demo /var/run/sshd \
+    && chown -R deploy:deploy /home/deploy /var/lib/sops-age-cd-demo \
+    && chmod 700 /home/deploy/.ssh /var/lib/sops-age-cd-demo \
     && ssh-keygen -A
 
 # Install SOPS binary matching container architecture with SHA-256 verification.
