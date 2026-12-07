@@ -26,11 +26,13 @@ jobs:
     concurrency:
       group: deploy-${{ inputs.environment }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: read
     steps:
-      # Check out main so current encrypted secrets and compose config stay intact while reverting the image tag.
+      # Use encrypted secrets and Compose config from the selected workflow ref while
+      # mounting a fresh secret file and reverting the image tag.
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -49,9 +51,9 @@ jobs:
           registry: ${{ steps.meta.outputs.registry }}
           image_repo: ${{ steps.meta.outputs.image_repo }}
           image_tag: ${{ inputs.image_tag }}
-          vm_host: ${{ secrets.VM_HOST }}
-          vm_port: ${{ vars.VM_PORT || '22' }}
+          vm_host: ${{ secrets[inputs.environment == 'prod' && 'PROD_VM_HOST' || 'STAGING_VM_HOST'] || secrets.VM_HOST }}
+          vm_port: ${{ vars[inputs.environment == 'prod' && 'PROD_VM_PORT' || 'STAGING_VM_PORT'] || vars.VM_PORT || '22' }}
           vm_user: ${{ secrets.VM_USER }}
           vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
-          sops_age_key: ${{ secrets.SOPS_AGE_KEY }}
+          sops_age_key: ${{ secrets[inputs.environment == 'prod' && 'PROD_SOPS_AGE_KEY' || 'STAGING_SOPS_AGE_KEY'] || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}

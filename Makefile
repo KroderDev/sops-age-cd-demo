@@ -23,7 +23,7 @@ TOOLBOX_RUN = docker run --rm \
 	-w "$(CURDIR)" \
 	$(TOOLBOX_IMAGE)
 
-.PHONY: help test toolbox-build lab-up lab-demo lab-rollback lab-status lab-shell lab-down lab-clean
+.PHONY: help test toolbox-build lab-up lab-demo lab-test-secrets lab-rollback lab-status lab-shell lab-down lab-clean
 
 help: ## Muestra los comandos disponibles
 	@awk 'BEGIN {FS = ":.*## "; printf "\nUso:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -45,6 +45,9 @@ lab-up: toolbox-build ## Levanta registry local, VMs simuladas y genera secretos
 
 lab-demo: toolbox-build ## Ejecuta el pipeline completo (build -> staging -> prod) con act
 	$(TOOLBOX_RUN) bash lab/run-act-lab.sh demo
+
+lab-test-secrets: toolbox-build ## Prueba un entorno incorrecto y un despliegue fallido en staging
+	$(TOOLBOX_RUN) bash lab/test-secret-rollout.sh
 
 lab-rollback: toolbox-build ## Ejecuta rollback manual (uso: make lab-rollback ENV=staging TAG=<sha>)
 	@if [ -z "$(ENV)" ] || [ -z "$(TAG)" ]; then \
