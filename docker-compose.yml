@@ -1,11 +1,13 @@
+# One Compose project per environment (`docker compose -p sops-demo-<env>`).
+# Nothing here is global to the host, so staging and prod can share a VM or use separate VMs.
 services:
   app:
-    image: ${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}
-    container_name: sops-demo-app
+    # IMAGE_REF pins the digest promoted from staging; the tag form is the fallback for manual runs.
+    image: ${IMAGE_REF:-${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}}
     restart: unless-stopped
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
     # Non-sensitive metadata only; secrets are mounted read-only at /run/secrets/app_secrets.
     environment:
       APP_ENV: ${APP_ENV:-}
@@ -17,6 +19,15 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Keep one environment from starving the other when they share a VM.
+    mem_limit: ${APP_MEM_LIMIT:-256m}
+    cpus: ${APP_CPUS:-0.5}
+    pids_limit: ${APP_PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -26,4 +37,4 @@ services:
 
 secrets:
   app_secrets:
-    file: ${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/.secrets}
+    file: ${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/${APP_ENV:-local}/.secrets}
