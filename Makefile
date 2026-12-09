@@ -2,6 +2,7 @@ SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
 TOOLBOX_IMAGE := petrel-lab-toolbox:latest
+TOPOLOGY ?= separate
 DOCKER_SOCK := /var/run/docker.sock
 HOST_UID := $(shell id -u)
 HOST_GID := $(shell id -g)
@@ -16,6 +17,7 @@ TOOLBOX_RUN = docker run --rm \
 	--tmpfs /tmp/toolbox-home:rw,mode=1777 \
 	-e HOME=/tmp/toolbox-home \
 	-e ACT_RUNNER_IMAGE \
+	-e "LAB_TOPOLOGY=$(TOPOLOGY)" \
 	-e "LAB_GIT_SHA=$$(git rev-parse --verify HEAD 2>/dev/null || true)" \
 	-e "LAB_GIT_REF=$$(git symbolic-ref -q HEAD 2>/dev/null || true)" \
 	-v $(DOCKER_SOCK):$(DOCKER_SOCK) \
@@ -23,7 +25,7 @@ TOOLBOX_RUN = docker run --rm \
 	-w "$(CURDIR)" \
 	$(TOOLBOX_IMAGE)
 
-.PHONY: help test toolbox-build lab-up lab-demo lab-test-secrets lab-rollback lab-status lab-shell lab-down lab-clean
+.PHONY: help test toolbox-build lab-up lab-demo lab-test-secrets lab-test-isolation lab-rollback lab-status lab-shell lab-down lab-clean
 
 help: ## Muestra los comandos disponibles
 	@awk 'BEGIN {FS = ":.*## "; printf "\nUso:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -40,14 +42,17 @@ toolbox-build: ## Construye el contenedor toolbox efímero (act + sops + age + d
 	docker build --build-arg TOOLBOX_UID=$(HOST_UID) --build-arg TOOLBOX_GID=$(HOST_GID) \
 		-t $(TOOLBOX_IMAGE) lab/toolbox
 
-lab-up: toolbox-build ## Levanta registry local, VMs simuladas y genera secretos de demo
+lab-up: toolbox-build ## Levanta registry local y VMs simuladas (TOPOLOGY=separate|single)
 	$(TOOLBOX_RUN) bash lab/run-act-lab.sh up
 
 lab-demo: toolbox-build ## Ejecuta el pipeline completo (build -> staging -> prod) con act
 	$(TOOLBOX_RUN) bash lab/run-act-lab.sh demo
 
-lab-test-secrets: toolbox-build ## Prueba un entorno incorrecto y un despliegue fallido en staging
+lab-test-secrets: toolbox-build ## Prueba entorno incorrecto, fallo de Compose y rollback automático
 	$(TOOLBOX_RUN) bash lab/test-secret-rollout.sh
+
+lab-test-isolation: toolbox-build ## Verifica aislamiento entre staging y prod (requiere TOPOLOGY=single)
+	$(TOOLBOX_RUN) bash lab/test-isolation.sh
 
 lab-rollback: toolbox-build ## Ejecuta rollback manual (uso: make lab-rollback ENV=staging TAG=<sha>)
 	@if [ -z "$(ENV)" ] || [ -z "$(TAG)" ]; then \
@@ -79,4 +84,4 @@ lab-down: ## Detiene el lab, restaura .sops.yaml y limpia las claves temporales
 	fi
 
 lab-clean: lab-down ## Detiene el lab y elimina las imágenes Docker locales del laboratorio
-	-docker rmi $(TOOLBOX_IMAGE) lab-vm-staging lab-vm-prod 2>/dev/null || true
+	-docker rmi $(TOOLBOX_IMAGE) petrel-lab-vm:latest lab-vm-staging lab-vm-prod 2>/dev/null || true

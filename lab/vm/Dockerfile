@@ -1,16 +1,15 @@
-FROM docker:27-dind
+FROM docker:27-dind-rootless
 
 ARG SOPS_VERSION=v3.9.4
 
+USER root
+
 # Install matching OpenSSH client and server packages in one transaction.
-RUN apk add --no-cache --upgrade bash curl jq openssh-client-default openssh-server socat shadow \
-    && addgroup -g 10001 deploy \
-    && adduser -D -u 10001 -s /bin/bash -G deploy deploy \
-    && addgroup deploy docker \
-    && usermod -p '*' deploy \
-    && mkdir -p /home/deploy/.ssh /home/deploy/app /var/lib/sops-age-cd-demo /var/run/sshd \
-    && chown -R deploy:deploy /home/deploy /var/lib/sops-age-cd-demo \
-    && chmod 700 /home/deploy/.ssh /var/lib/sops-age-cd-demo \
+# Deploy users are created at startup, one per environment listed in LAB_ENVS.
+RUN apk add --no-cache --upgrade bash curl jq openssh-client-default openssh-server socat shadow util-linux-misc \
+    && chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && install -d -m 0711 /var/lib/sops-age-cd-demo \
+    && install -d -m 0755 /var/run/sshd /run/user \
     && ssh-keygen -A
 
 # Install SOPS binary matching container architecture with SHA-256 verification.
@@ -39,5 +38,6 @@ RUN printf '%s\n' \
 COPY entrypoint.sh /usr/local/bin/lab-entrypoint.sh
 RUN chmod +x /usr/local/bin/lab-entrypoint.sh
 
-EXPOSE 22 18080
+ENV DOCKER_TLS_CERTDIR=""
+EXPOSE 22 18081 18082
 ENTRYPOINT ["/usr/local/bin/lab-entrypoint.sh"]
