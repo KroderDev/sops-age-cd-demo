@@ -1,6 +1,6 @@
 # Demo de Despliegue Continuo Multi-Entorno (Docker Compose + GHCR + SOPS + age)
 
-Repositorio de referencia para despliegue continuo (**Build once, deploy everywhere**) hacia dos VMs independientes (`staging` y `prod`) usando GitHub Actions, GitHub Container Registry (`ghcr.io`), Docker Compose (`secrets:`) y cifrado de secretos en reposo con **SOPS + `age`**.
+Repositorio de referencia para despliegue continuo (**Build once, deploy everywhere**) hacia `staging` y `prod` —ya sea **en una misma VM con aislamiento real entre entornos o en VMs separadas**— usando GitHub Actions, GitHub Container Registry (`ghcr.io`), Docker Compose (`secrets:`), Docker **rootless** por entorno y cifrado de secretos en reposo con **SOPS + `age`**.
 
 ## Arquitectura
 
@@ -8,11 +8,11 @@ Repositorio de referencia para despliegue continuo (**Build once, deploy everywh
   - Al arrancar, lee `/run/secrets/app_secrets` como un objeto JSON con valores de texto y mantiene los secretos en memoria. Los archivos cifrados pueden seguir usando YAML, incluso con valores multilínea: `sops --decrypt --output-type json` los convierte al formato de montaje. Si el archivo falta, no es legible o es inválido, la app falla al arrancar sin registrar su contenido.
   - `GET /health`: responde `200 OK` (`{"status":"ok"}`) para el `HEALTHCHECK` de Docker y verificación post-despliegue.
   - `GET /info`: expone `APP_ENV`, `APP_VERSION` y confirma si `DEMO_SECRET` está cargado en memoria (`demo_secret_loaded` y `demo_secret_length`), sin exponer su valor.
-- **Orquestación ([`docker-compose.yml`](docker-compose.yml))**: consume `${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}`, publica `127.0.0.1:8080:8080`, aplica `restart: unless-stopped`, pasa únicamente metadatos no sensibles (`APP_ENV`, `APP_VERSION`) en `environment:` y monta `${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/.secrets}` en `/run/secrets/app_secrets` en modo solo lectura mediante la directiva nativa `secrets:`.
+- **Orquestación ([`docker-compose.yml`](docker-compose.yml))**: cada entorno despliega su propio proyecto Compose (`sops-demo-<env>`), consume `${IMAGE_REF}` (promoción por digest `sha256`) o `${REGISTRY:-ghcr.io}/${GITHUB_REPOSITORY}:${IMAGE_TAG}`, publica `127.0.0.1:${APP_PORT:-8080}:8080` (por defecto `8081` para `staging`, `8080` para `prod`), aplica `restart: unless-stopped`, límites de recursos (`mem_limit`, `cpus`, `pids_limit`) y rotación de logs, pasa únicamente metadatos no sensibles (`APP_ENV`, `APP_VERSION`) en `environment:` y monta `${SECRETS_FILE_PATH:-/var/lib/sops-age-cd-demo/${APP_ENV:-local}/.secrets}` en `/run/secrets/app_secrets` en modo solo lectura mediante la directiva nativa `secrets:`.
 - **Pipeline CD ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) + [`.github/actions/deploy-vm/action.yml`](.github/actions/deploy-vm/action.yml))**:
-  1. `build`: compila y ejecuta tests dentro del `Dockerfile`, etiqueta la imagen con el SHA corto (`${GITHUB_SHA::7}`) y la publica en `ghcr.io`.
-  2. `deploy-staging`: pasa `SOPS_AGE_KEY` por stdin de SSH y la entrega solo al proceso SOPS en la VM. Con un bloqueo por VM, valida el JSON descifrado y comprueba que `APP_ENV` coincida con el entorno de destino si figura en el archivo. Publica el archivo de forma atómica en una ruta exclusiva para el despliegue, `/var/lib/sops-age-cd-demo/.secrets.release.*/app_secrets`, y recrea el contenedor incluso al reintentar la misma versión. El despliegue termina solo si `/info` confirma el entorno, la versión y la carga del secreto.
-  3. `deploy-prod`: depende de `build` y `deploy-staging`, usa `environment: prod` (con aprobación manual) y despliega **exactamente la misma imagen** con `secrets.prod.enc.yaml`.
+  1. `build`: compila y ejecuta tests dentro del `Dockerfile`, etiqueta la imagen con el SHA corto (`${GITHUB_SHA::7}`), la publica en `ghcr.io` y resuelve su **manifest digest (`sha256:...`)**.
+  2. `deploy-staging`: se conecta al usuario dedicado `deploy-staging` con su clave SSH, verifica que no pertenezca al grupo `docker` y que use un daemon **Docker rootless**, pasa `SOPS_AGE_KEY` por stdin de SSH y la entrega solo al proceso SOPS. Con un bloqueo por entorno (`/var/lib/sops-age-cd-demo/staging/.deploy.lock`), valida el JSON descifrado y comprueba que `APP_ENV` coincida con el entorno de destino. Publica el archivo de forma atómica en `/var/lib/sops-age-cd-demo/staging/.secrets.release.*/app_secrets`, recrea el contenedor y verifica `/info` en `127.0.0.1:${APP_PORT}`. Si el readiness falla, **revierte automáticamente** a la última release verificada. Opcionalmente ejecuta un smoke test externo contra `APP_URL`.
+  3. `deploy-prod`: depende de `build` y `deploy-staging`, usa `environment: prod` (con aprobación manual) y despliega **exactamente el mismo digest** bajo `deploy-prod` con `secrets.prod.enc.yaml`.
 - **Rollback ([`.github/workflows/rollback.yml`](.github/workflows/rollback.yml))**: workflow manual (`workflow_dispatch`) que recibe `environment` (`staging` o `prod`) e `image_tag` (SHA anterior) para restaurar una versión previa manteniendo el esquema de descifrado atómico y montaje en `/run/secrets/app_secrets`.
 - Los despliegues y rollbacks comparten una cola por entorno en GitHub Actions; un despliegue nuevo no reemplaza un rollback pendiente.
 
@@ -20,10 +20,11 @@ Repositorio de referencia para despliegue continuo (**Build once, deploy everywh
 
 ## Seguridad en runtime
 
+- **Aislamiento real por entorno (misma VM o VMs separadas)**: cada entorno usa su propio usuario Linux (`deploy-staging` / `deploy-prod`), su propia clave SSH restringida (`restrict`), su propio daemon **Docker rootless** (sin pertenecer al grupo `docker`), su propio directorio `/var/lib/sops-age-cd-demo/<env>` (`0700`), su propio bloqueo y su propio proyecto Compose (`sops-demo-<env>`). Ningún entorno puede ver los contenedores ni leer los secretos del otro, y los límites de cgroup v2 (`mem_limit`, `cpus`, `pids_limit`) evitan que `staging` consuma recursos de `prod`.
 - **Secretos fuera de la configuración del contenedor**: los valores se leen del archivo montado; el entorno del proceso solo recibe metadatos no sensibles de la aplicación.
-- **Permisos estrictos en host y contenedor**: `/var/lib/sops-age-cd-demo` y el directorio de cada despliegue tienen permisos `0700`. El archivo `app_secrets` tiene permisos `0400` y su propietario coincide con el UID/GID no-root del contenedor (`APP_UID:APP_GID`, por defecto `10001:10001`).
+- **Permisos estrictos en host y contenedor**: `/var/lib/sops-age-cd-demo/<env>` y el directorio de cada despliegue tienen permisos `0700`. El archivo `app_secrets` tiene permisos `0400` y su propietario dentro del user namespace coincide con el UID/GID no-root del contenedor (`10001:10001`).
 - **Texto plano en disco**: tanto el JSON temporal como el archivo montado se escriben sin cifrar en el sistema de archivos. Los permisos no habilitan el cifrado en reposo; configúralo en el almacenamiento de la VM y protege o excluye estas rutas en las copias de seguridad y snapshots.
-- **Reinicios y despliegues fallidos**: `restart: unless-stopped` vuelve a montar el mismo archivo que usaba el contenedor. Un candidato fallido no sobrescribe el archivo anterior. Si Compose ya reemplazó el contenedor y falla la comprobación de readiness, hace falta un rollback manual. Después de un despliegue exitoso se eliminan los archivos de despliegues que ningún contenedor (activo o detenido) tenga montados.
+- **Reinicios, despliegues fallidos y rollback automático**: `restart: unless-stopped` vuelve a montar el mismo archivo que usaba el contenedor. Un candidato fallido no sobrescribe el archivo anterior. Si Compose reemplaza el contenedor y falla la comprobación de readiness, el script restaura automáticamente la última release verificada (reutilizando su Compose y archivo de secretos). Después de un despliegue exitoso se eliminan los archivos de despliegues que ningún contenedor (activo o detenido) tenga montados.
 
 ---
 
@@ -74,28 +75,45 @@ Cualquier archivo `secrets.*.yaml` en texto plano, `.env`, `.secrets`, `.secrets
 
 ## 3. Preparar VMs y configurar Environments en GitHub
 
-### En cada VM (`staging` y `prod`)
+### En la(s) VM(s)
 
-Ejecuta el script de aprovisionamiento en una VM Ubuntu:
+El mismo script [`scripts/setup-vm.sh`](scripts/setup-vm.sh) aprovisiona una VM compartida o VMs independientes mediante la variable `ENVS`:
 
 ```bash
-sudo bash scripts/setup-vm.sh
+# Opción A: una sola VM para staging y prod (aislados por usuario + Docker rootless)
+sudo ENVS="staging prod" bash scripts/setup-vm.sh
+
+# Opción B: VMs separadas (ejecutar en cada VM con su entorno)
+sudo ENVS="staging" bash scripts/setup-vm.sh
+sudo ENVS="prod" bash scripts/setup-vm.sh
 ```
 
-El script instala Docker Engine, Docker Compose plugin, SOPS, `jq` y `flock` (de `util-linux`). También crea `/var/lib/sops-age-cd-demo` con permisos `0700` y propietario alineado para que el despliegue pueda escribir sus archivos de secretos (`0400`) y el contenedor no-root pueda leerlos. En VMs aprovisionadas con la versión anterior, vuelve a ejecutar este script antes de desplegar.
+También puedes pasar `STAGING_SSH_PUBKEY` y/o `PROD_SSH_PUBKEY` para instalar automáticamente las claves públicas con la opción `restrict` en `authorized_keys`.
 
-Si planeas colocar un reverse proxy (Nginx/Caddy/Traefik) delante, apunta al puerto local `127.0.0.1:8080`.
+El script instala Docker Engine, Compose plugin, `docker-ce-rootless-extras`, SOPS, `jq`, `flock`, `uidmap` y `slirp4netns`; desactiva el daemon rootful por defecto; delega los controladores cgroup v2 (`cpu`, `cpuset`, `io`, `memory`, `pids`) a las sesiones de usuario; y crea por cada entorno el usuario `deploy-<env>`, su daemon Docker rootless persistente (`loginctl enable-linger`) y `/var/lib/sops-age-cd-demo/<env>` (`0700`).
+
+Si colocas un reverse proxy (Nginx/Caddy/Traefik) gestionado aparte de los stacks, enruta cada host al puerto loopback del entorno correspondiente (por ejemplo `staging.example.com` -> `127.0.0.1:8081` y `app.example.com` -> `127.0.0.1:8080`).
 
 ### En GitHub (`Settings -> Environments`)
 
-Crea dos environments: `staging` y `prod`. En **cada uno**, configura los siguientes **Environment secrets**:
+La topología (misma VM o VMs separadas) se decide únicamente en la configuración de los Environments `staging` y `prod`, sin cambiar el pipeline.
+
+**Environment secrets** (en cada Environment):
 
 | Secreto | Descripción |
 | :--- | :--- |
-| `VM_HOST` | IP o dominio de la VM correspondiente al entorno |
-| `VM_USER` | Usuario SSH con permisos en el grupo `docker` |
-| `VM_SSH_KEY` | Clave privada SSH para conectarse a esa VM |
+| `VM_HOST` | IP o dominio de la VM (igual en ambos si comparten VM; distinta si son VMs separadas) |
+| `VM_USER` | Usuario dedicado del entorno (`deploy-staging` o `deploy-prod`) |
+| `VM_SSH_KEY` | Clave privada SSH exclusiva de ese entorno |
 | `SOPS_AGE_KEY` | Contenido completo de `staging.agekey` (para `staging`) o `prod.agekey` (para `prod`) |
+
+**Environment variables** (en cada Environment):
+
+| Variable | Descripción |
+| :--- | :--- |
+| `APP_PORT` | Puerto loopback en la VM (por defecto `8081` en `staging`, `8080` en `prod`; deben ser distintos si comparten VM) |
+| `APP_URL` | *(Opcional)* URL pública base (ej. `https://staging.example.com`) para ejecutar un smoke test desde el runner |
+| `VM_PORT` | *(Opcional)* Puerto SSH de la VM (por defecto `22`) |
 
 > [!IMPORTANT]
 > Para habilitar aprobación manual antes de pasar a producción, ve a **Settings -> Environments -> `prod`**, marca **Required reviewers** y agrega uno o más revisores autorizados.

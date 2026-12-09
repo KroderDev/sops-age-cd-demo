@@ -1,5 +1,5 @@
 name: Deploy Compose Stack to VM
-description: Copies Docker Compose config and SOPS-encrypted secrets to a target VM, then mounts a fresh secret file for each rollout.
+description: Copies Docker Compose config and SOPS-encrypted secrets to the environment's user on a target VM (shared or dedicated), mounts a fresh secret file for each rollout and rolls back automatically if readiness fails.
 
 inputs:
   env:
@@ -15,6 +15,17 @@ inputs:
   image_tag:
     description: Short commit SHA tag to deploy
     required: true
+  image_digest:
+    description: Manifest digest (sha256:...) to pull instead of the tag, so every environment runs the same image
+    required: false
+    default: ''
+  app_port:
+    description: Loopback port on the VM for this environment's app (must differ between environments that share a VM)
+    required: true
+  app_url:
+    description: Optional public base URL (e.g. https://staging.example.com) for a smoke test from the runner after deployment
+    required: false
+    default: ''
   vm_host:
     description: Target VM hostname or IP
     required: true
@@ -46,6 +57,8 @@ runs:
         REGISTRY: ${{ inputs.registry || 'ghcr.io' }}
         IMAGE_REPO: ${{ inputs.image_repo }}
         IMAGE_TAG: ${{ inputs.image_tag }}
+        IMAGE_DIGEST: ${{ inputs.image_digest }}
+        APP_PORT: ${{ inputs.app_port }}
         VM_HOST: ${{ inputs.vm_host }}
         VM_PORT: ${{ inputs.vm_port || '22' }}
         VM_USER: ${{ inputs.vm_user }}
@@ -68,6 +81,14 @@ runs:
 
         if [[ ! "$VM_PORT" =~ ^[0-9]+$ ]]; then
           echo "::error::Invalid vm_port '$VM_PORT'."
+          exit 1
+        fi
+        if [[ ! "$APP_PORT" =~ ^[0-9]+$ ]] || ((APP_PORT < 1024 || APP_PORT > 65535)); then
+          echo "::error::Invalid app_port '$APP_PORT'. Expected an unprivileged port (1024-65535)."
+          exit 1
+        fi
+        if [[ -n "$IMAGE_DIGEST" && ! "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+          echo "::error::Invalid image_digest '$IMAGE_DIGEST'."
           exit 1
         fi
         if [[ -z "$VM_HOST" || -z "$VM_USER" || -z "$VM_SSH_KEY" || -z "$SOPS_AGE_KEY" ]]; then
@@ -109,6 +130,8 @@ runs:
           printf 'export REGISTRY=%q\n' "$REGISTRY"
           printf 'export GITHUB_REPOSITORY=%q\n' "$IMAGE_REPO"
           printf 'export IMAGE_TAG=%q\n' "$IMAGE_TAG"
+          printf 'export IMAGE_DIGEST=%q\n' "$IMAGE_DIGEST"
+          printf 'export APP_PORT=%q\n' "$APP_PORT"
           printf 'export APP_ENV=%q\n' "$DEPLOY_ENV"
           printf 'export APP_VERSION=%q\n' "$IMAGE_TAG"
           printf 'DEPLOY_DIR=%q\n' "$DEPLOY_DIR"
@@ -122,8 +145,30 @@ runs:
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
           {
             echo "### Deployment Result (${DEPLOY_ENV})"
-            echo "- **Image**: \`${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}\`"
-            echo "- **Target**: \`${VM_USER}@${VM_HOST}:${VM_PORT}\`"
+            echo "- **Image**: \`${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}\` ${IMAGE_DIGEST:+(\`${IMAGE_DIGEST}\`)}"
+            echo "- **Target**: \`${VM_USER}@${VM_HOST}:${VM_PORT}\` (app on 127.0.0.1:${APP_PORT})"
             echo "- **Info**: \`${INFO_JSON}\`"
           } >> "$GITHUB_STEP_SUMMARY"
         fi
+
+    - name: Smoke test public endpoint
+      if: ${{ inputs.app_url != '' }}
+      shell: bash
+      env:
+        APP_URL: ${{ inputs.app_url }}
+        DEPLOY_ENV: ${{ inputs.env }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -euo pipefail
+        url="${APP_URL%/}/info"
+        for attempt in $(seq 1 10); do
+          if info="$(curl -fsS --max-time 5 "$url" 2>/dev/null)" &&
+            jq -e --arg version "$IMAGE_TAG" --arg env "$DEPLOY_ENV" \
+              '.version == $version and .environment == $env and .demo_secret_loaded == true' <<< "$info" >/dev/null; then
+            echo "Smoke test passed on attempt ${attempt}: ${url} -> ${info}"
+            exit 0
+          fi
+          sleep 3
+        done
+        echo "::error::Smoke test failed: ${url} did not report version ${IMAGE_TAG} for ${DEPLOY_ENV}."
+        exit 1

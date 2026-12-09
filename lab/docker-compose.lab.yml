@@ -1,3 +1,21 @@
+# Two topologies, selected with a Compose profile (TOPOLOGY in the Makefile):
+#   separate: one simulated VM per environment (vm-staging, vm-prod)
+#   single:   one simulated VM hosting both environments (vm-shared)
+# Every VM runs one Linux user + rootless Docker daemon per environment in LAB_ENVS.
+x-vm: &vm
+  build:
+    context: ./vm
+  image: petrel-lab-vm:latest
+  privileged: true
+  depends_on:
+    - lab-registry
+  volumes:
+    - ./state/ssh/pub:/run/lab-ssh:ro
+    # Rootless image storage needs a real filesystem, not the container's overlay.
+    - /home
+  networks:
+    - petrel-lab
+
 services:
   lab-registry:
     image: registry:2
@@ -8,35 +26,41 @@ services:
       - petrel-lab
 
   vm-staging:
-    build:
-      context: ./vm
+    <<: *vm
+    profiles: [separate]
     container_name: petrel-lab-vm-staging
-    privileged: true
-    depends_on:
-      - lab-registry
+    environment:
+      LAB_ENVS: staging
     ports:
       - "127.0.0.1:2221:22"
-      - "127.0.0.1:18081:18080"
-    volumes:
-      - ./state/ssh/id_ed25519.pub:/run/lab-ssh/authorized_keys:ro
-    networks:
-      - petrel-lab
+      - "127.0.0.1:18081:18081"
 
   vm-prod:
-    build:
-      context: ./vm
+    <<: *vm
+    profiles: [separate]
     container_name: petrel-lab-vm-prod
-    privileged: true
-    depends_on:
-      - lab-registry
+    environment:
+      LAB_ENVS: prod
     ports:
       - "127.0.0.1:2222:22"
-      - "127.0.0.1:18082:18080"
-    volumes:
-      - ./state/ssh/id_ed25519.pub:/run/lab-ssh/authorized_keys:ro
-    networks:
-      - petrel-lab
+      - "127.0.0.1:18082:18082"
+
+  vm-shared:
+    <<: *vm
+    profiles: [single]
+    container_name: petrel-lab-vm-shared
+    environment:
+      LAB_ENVS: staging prod
+    ports:
+      - "127.0.0.1:2223:22"
+      - "127.0.0.1:18081:18081"
+      - "127.0.0.1:18082:18082"
 
 networks:
   petrel-lab:
     name: petrel-lab
+    ipam:
+      config:
+        # Avoid Docker's default 172.17-31.0.0/16 pools so inner rootless Compose
+        # networks cannot shadow lab-registry's IP inside the rootless netns.
+        - subnet: 10.89.0.0/24
