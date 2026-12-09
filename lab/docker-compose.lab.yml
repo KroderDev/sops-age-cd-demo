@@ -59,3 +59,8 @@ services:
 networks:
   petrel-lab:
     name: petrel-lab
+    ipam:
+      config:
+        # Avoid Docker's default 172.17-31.0.0/16 pools so inner rootless Compose
+        # networks cannot shadow lab-registry's IP inside the rootless netns.
+        - subnet: 10.89.0.0/24
