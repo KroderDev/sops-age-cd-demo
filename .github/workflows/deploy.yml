@@ -22,6 +22,7 @@ jobs:
       packages: write
     outputs:
       image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_digest: ${{ steps.digest.outputs.image_digest }}
       image_repo: ${{ steps.meta.outputs.image_repo }}
       registry: ${{ steps.meta.outputs.registry }}
     steps:
@@ -59,6 +60,19 @@ jobs:
           cache-from: ${{ !env.ACT && 'type=gha' || '' }}
           cache-to: ${{ !env.ACT && 'type=gha,mode=max' || '' }}
 
+      # Resolve the manifest digest from the registry so staging and prod pull the same bytes.
+      - name: Resolve pushed image digest
+        id: digest
+        env:
+          IMAGE: ${{ steps.meta.outputs.registry }}/${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.image_tag }}
+        run: |
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Could not resolve the manifest digest of ${IMAGE}."
+            exit 1
+          fi
+          echo "image_digest=${digest}" >> "$GITHUB_OUTPUT"
+
   deploy-staging:
     name: Deploy to Staging
     needs: build
@@ -82,10 +96,13 @@ jobs:
           registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
+          image_digest: ${{ needs.build.outputs.image_digest }}
+          app_port: ${{ vars.STAGING_APP_PORT || vars.APP_PORT || '8081' }}
+          app_url: ${{ vars.STAGING_APP_URL || vars.APP_URL || '' }}
           vm_host: ${{ secrets.STAGING_VM_HOST || secrets.VM_HOST }}
           vm_port: ${{ vars.STAGING_VM_PORT || vars.VM_PORT || '22' }}
-          vm_user: ${{ secrets.VM_USER }}
-          vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
+          vm_user: ${{ secrets.STAGING_VM_USER || secrets.VM_USER }}
+          vm_ssh_key: ${{ secrets.STAGING_VM_SSH_KEY || secrets.VM_SSH_KEY }}
           sops_age_key: ${{ secrets.STAGING_SOPS_AGE_KEY || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -112,9 +129,12 @@ jobs:
           registry: ${{ needs.build.outputs.registry }}
           image_repo: ${{ needs.build.outputs.image_repo }}
           image_tag: ${{ needs.build.outputs.image_tag }}
+          image_digest: ${{ needs.build.outputs.image_digest }}
+          app_port: ${{ vars.PROD_APP_PORT || vars.APP_PORT || '8080' }}
+          app_url: ${{ vars.PROD_APP_URL || vars.APP_URL || '' }}
           vm_host: ${{ secrets.PROD_VM_HOST || secrets.VM_HOST }}
           vm_port: ${{ vars.PROD_VM_PORT || vars.VM_PORT || '22' }}
-          vm_user: ${{ secrets.VM_USER }}
-          vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
+          vm_user: ${{ secrets.PROD_VM_USER || secrets.VM_USER }}
+          vm_ssh_key: ${{ secrets.PROD_VM_SSH_KEY || secrets.VM_SSH_KEY }}
           sops_age_key: ${{ secrets.PROD_SOPS_AGE_KEY || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}

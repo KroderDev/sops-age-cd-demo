@@ -51,9 +51,11 @@ jobs:
           registry: ${{ steps.meta.outputs.registry }}
           image_repo: ${{ steps.meta.outputs.image_repo }}
           image_tag: ${{ inputs.image_tag }}
+          app_port: ${{ vars[inputs.environment == 'prod' && 'PROD_APP_PORT' || 'STAGING_APP_PORT'] || vars.APP_PORT || (inputs.environment == 'prod' && '8080' || '8081') }}
+          app_url: ${{ vars[inputs.environment == 'prod' && 'PROD_APP_URL' || 'STAGING_APP_URL'] || vars.APP_URL || '' }}
           vm_host: ${{ secrets[inputs.environment == 'prod' && 'PROD_VM_HOST' || 'STAGING_VM_HOST'] || secrets.VM_HOST }}
           vm_port: ${{ vars[inputs.environment == 'prod' && 'PROD_VM_PORT' || 'STAGING_VM_PORT'] || vars.VM_PORT || '22' }}
-          vm_user: ${{ secrets.VM_USER }}
-          vm_ssh_key: ${{ secrets.VM_SSH_KEY }}
+          vm_user: ${{ secrets[inputs.environment == 'prod' && 'PROD_VM_USER' || 'STAGING_VM_USER'] || secrets.VM_USER }}
+          vm_ssh_key: ${{ secrets[inputs.environment == 'prod' && 'PROD_VM_SSH_KEY' || 'STAGING_VM_SSH_KEY'] || secrets.VM_SSH_KEY }}
           sops_age_key: ${{ secrets[inputs.environment == 'prod' && 'PROD_SOPS_AGE_KEY' || 'STAGING_SOPS_AGE_KEY'] || secrets.SOPS_AGE_KEY }}
           ghcr_token: ${{ secrets.GITHUB_TOKEN }}
